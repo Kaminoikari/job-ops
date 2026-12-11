@@ -204,3 +204,14 @@ def test_report_is_dated_after_the_network_wait(daily, monkeypatch, tmp_path):
     monkeypatch.setattr(daily, "wait_for_host", _wait)
     assert daily.main() == 0
     assert [p.name for p in (tmp_path / "reports").glob("*.md")] == ["2026-12-12.md"]
+
+
+def test_cache_write_failure_leaves_history_untouched(daily, monkeypatch, tmp_path):
+    """快取沒寫成時只能重爬，此時 history 必須還沒寫入，否則新職缺會從日報消失。"""
+    def _broken(*args):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(daily, "_cache_last_scan", _broken)
+    assert daily.main() == 1
+    assert not (tmp_path / "history.tsv").exists()
+    assert "launchctl kickstart" in daily.sent[0]["text"]

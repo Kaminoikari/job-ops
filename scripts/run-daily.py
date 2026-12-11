@@ -2,8 +2,8 @@
 """Daily pipeline entry point — invoked by launchd at 7:00 AM.
 
 Flow:
-    1. Load config + .env
-    2. Wait for the network, then scrape 104 (all keyword × area combos)
+    1. Wait for the network, then load config
+    2. Scrape 104 (all keyword × area combos)
     3. Compare against TSV history → compute lifecycle
     4. Save TSV history + cache last scan
     5. Render markdown + HTML report
@@ -279,8 +279,9 @@ def _run(args: argparse.Namespace, log: logging.Logger) -> None:
 
         log.info("=== Phase 3: 寫回 history ===")
         new_history = merge_into_history(today_jobs, history, scan, today=today)
-        save_history(HISTORY_PATH, new_history)
+        # 先寫快取：history 一旦寫入就不能重爬，屆時必須有快取可重寄
         _cache_last_scan(today_jobs, scan)
+        save_history(HISTORY_PATH, new_history)
         args.scan_saved = True
 
     # 確保 scan 各 list 都帶 ai_intent（cached 模式的 dict 與 today_jobs 是分開反序列化的）
