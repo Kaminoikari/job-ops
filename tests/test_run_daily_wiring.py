@@ -142,6 +142,8 @@ def _point_paths(run_daily, monkeypatch, tmp_path):
     monkeypatch.setattr(run_daily, "REPORT_DIR", tmp_path / "reports")
     monkeypatch.setattr(run_daily, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(run_daily, "SAMPLE_DUMP_PATH", tmp_path / "logs" / "s.json")
+    # 測試不連真實網路；等待行為由 test_network.py 與 test_run_daily_failure_notice.py 驗證
+    monkeypatch.setattr(run_daily, "wait_for_host", lambda *a, **k: True)
 
 
 def _report_html(tmp_path):

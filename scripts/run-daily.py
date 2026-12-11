@@ -3,11 +3,13 @@
 
 Flow:
     1. Load config + .env
-    2. Scrape 104 (all keyword × area combos)
+    2. Wait for the network, then scrape 104 (all keyword × area combos)
     3. Compare against TSV history → compute lifecycle
     4. Save TSV history + cache last scan
     5. Render markdown + HTML report
     6. Send Gmail email
+
+A scheduled run (no flags) that fails sends a failure notice by email.
 
 CLI flags:
     --dry-run     : use cached last-scan.json, skip scraping AND TSV write, skip email
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import html as html_lib
 import json
 import logging
 import sys
@@ -48,6 +51,7 @@ from job_ops.history import (
     merge_into_history,
     save_history,
 )
+from job_ops.network import wait_for_host
 from job_ops.report import build_markdown, build_subject, render_html, strip_pictographs
 from job_ops.scraper_104 import scrape_all, verify_listings_alive
 
@@ -59,6 +63,17 @@ LAST_SCAN_PATH = ROOT / "data" / "last-scan.json"
 SAMPLE_DUMP_PATH = ROOT / "data" / "logs" / "sample-detail.json"
 LOG_DIR = ROOT / "data" / "logs"
 REPORT_DIR = ROOT / "reports" / "daily"
+
+SCRAPE_HOST = ("www.104.com.tw", 443)
+SMTP_HOST = ("smtp.gmail.com", 465)
+
+
+class DailyRunError(Exception):
+    """日報流程中可預期的失敗；code 是程式的結束碼。"""
+
+    def __init__(self, message: str, code: int = 1):
+        super().__init__(message)
+        self.code = code
 
 
 def _setup_logging() -> None:
@@ -140,6 +155,33 @@ async def _do_scrape(cfg) -> list[dict]:
     )
 
 
+def _notify_failure(reason: str, log: logging.Logger) -> None:
+    """寄出失敗通知。失敗原因常是網路，所以先等 Gmail 連得上再寄。"""
+    if not wait_for_host(*SMTP_HOST):
+        log.error("無法寄出失敗通知：連不上 %s", SMTP_HOST[0])
+        return
+    today = date.today().isoformat()
+    body = (
+        f"{today} 的職缺日報沒有產出或寄出。\n\n"
+        f"原因：{reason}\n\n"
+        "補跑指令：launchctl kickstart gui/$(id -u)/com.job-ops.daily\n"
+        f"紀錄：{LOG_DIR / 'daily.out.log'}\n"
+    )
+    env = load_email_env(ENV_PATH)
+    result = send_daily_email(
+        subject=f"[job-ops] {today} 職缺日報失敗",
+        text=body,
+        html=f'<pre style="white-space:pre-wrap">{html_lib.escape(body)}</pre>',
+        sender=env.sender,
+        app_password=env.app_password,
+        recipient=env.recipient,
+    )
+    if result.ok:
+        log.info("已寄出失敗通知")
+    else:
+        log.error("失敗通知寄送失敗：%s", result.reason)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="用 cache 重跑，不爬 / 不寫 TSV / 不寄信")
@@ -151,9 +193,20 @@ def main() -> int:
     _setup_logging()
     log = logging.getLogger("run-daily")
 
+    try:
+        _run(args, log)
+        return 0
+    except Exception as e:
+        log.exception("日報失敗")
+        # 帶旗標的是人在終端機前手動執行，錯誤已直接看得到
+        if not (args.dry_run or args.no_email or args.email_only):
+            _notify_failure(f"{type(e).__name__}: {e}", log)
+        return e.code if isinstance(e, DailyRunError) else 1
+
+
+def _run(args: argparse.Namespace, log: logging.Logger) -> None:
     if not CONFIG_PATH.exists():
-        log.error("找不到設定檔 %s（請從 config/search.yml.example 複製）", CONFIG_PATH)
-        return 1
+        raise DailyRunError(f"找不到設定檔 {CONFIG_PATH}（請從 config/search.yml.example 複製）")
 
     cfg = load_search_config(CONFIG_PATH)
     today = date.today().isoformat()
@@ -169,6 +222,8 @@ def main() -> int:
                  "email-only" if args.email_only else "dry-run",
                  len(today_jobs), len(scan.new_items))
     else:
+        if not wait_for_host(*SCRAPE_HOST):
+            raise DailyRunError(f"等不到網路，連不上 {SCRAPE_HOST[0]}")
         log.info("=== Phase 1: 爬 104 ===")
         log.info("keywords=%s jobcats=%s areas=%s max_pages=%d jobcat_recency_days=%s",
                  cfg.keywords, cfg.jobcats, cfg.areas, cfg.max_pages_per_keyword,
@@ -239,7 +294,7 @@ def main() -> int:
 
     if args.dry_run or args.no_email:
         log.info("⊘ Email 已跳過（%s）", "--dry-run" if args.dry_run else "--no-email")
-        return 0
+        return
 
     log.info("=== Phase 5: 寄送 Email ===")
     env = load_email_env(ENV_PATH)
@@ -251,12 +306,9 @@ def main() -> int:
         app_password=env.app_password,
         recipient=env.recipient,
     )
-    if result.ok:
-        log.info("✓ Email 已寄出至 %s", env.recipient)
-        return 0
-    else:
-        log.error("⚠ Email 寄送失敗：%s", result.reason)
-        return 2
+    if not result.ok:
+        raise DailyRunError(f"Email 寄送失敗：{result.reason}", code=2)
+    log.info("✓ Email 已寄出至 %s", env.recipient)
 
 
 if __name__ == "__main__":

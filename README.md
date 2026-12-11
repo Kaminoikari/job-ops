@@ -120,6 +120,8 @@ launchctl kickstart -k gui/$(id -u)/com.job-ops.daily
 tail -f data/logs/daily.out.log
 ```
 
+排程執行時會先等網路連上（最多 30 分鐘）才開始爬；失敗時寄一封「職缺日報失敗」通知信，內含原因與補跑指令。Mac 在 07:00 睡眠時，launchd 會在喚醒後補跑。
+
 ## 檔案結構
 
 ### 日報 pipeline
@@ -127,6 +129,7 @@ tail -f data/logs/daily.out.log
 - `scripts/run-daily.py` — 入口（被 launchd 觸發）
 - `job_ops/scraper_104.py` — 104 search + detail API 爬蟲
 - `job_ops/anti_detect.py` — RateLimiter + UA 輪替
+- `job_ops/network.py` — 等待網路可用（Mac 剛喚醒時）
 - `job_ops/role_filter.py` — 兩階段職稱過濾（title 黑白名單 + JD 職能訊號）
 - `job_ops/ai_intent.py` — AI 訊號偵測（門檻通道之一）+ 加權 lexicon 排序
 - `job_ops/domain_filter.py` — 納入門檻：AI 訊號 或 軟體/SaaS 領域訊號
