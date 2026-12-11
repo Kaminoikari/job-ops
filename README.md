@@ -120,7 +120,7 @@ launchctl kickstart -k gui/$(id -u)/com.job-ops.daily
 tail -f data/logs/daily.out.log
 ```
 
-排程執行時會先等網路連上（最多 30 分鐘）才開始爬；失敗時寄一封「職缺日報失敗」通知信，內含原因與補跑指令。Mac 在 07:00 睡眠時，launchd 會在喚醒後補跑。
+排程執行時會先等網路連上（最多 30 分鐘）才開始爬；失敗時寄一封「職缺日報失敗」通知信，內含原因與補跑指令（Gmail 等 30 分鐘仍連不上就只寫 log）。Mac 在 07:00 睡眠時，launchd 會在喚醒後補跑。
 
 ## 檔案結構
 

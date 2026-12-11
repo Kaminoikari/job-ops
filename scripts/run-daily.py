@@ -9,7 +9,7 @@ Flow:
     5. Render markdown + HTML report
     6. Send Gmail email
 
-A scheduled run (no flags) that fails sends a failure notice by email.
+A failed run sends a failure notice by email, except with the three flags below.
 
 CLI flags:
     --dry-run     : use cached last-scan.json, skip scraping AND TSV write, skip email
@@ -66,6 +66,9 @@ REPORT_DIR = ROOT / "reports" / "daily"
 
 SCRAPE_HOST = ("www.104.com.tw", 443)
 SMTP_HOST = ("smtp.gmail.com", 465)
+
+RERUN_COMMAND = "launchctl kickstart gui/$(id -u)/com.job-ops.daily"
+RESEND_COMMAND = f"cd '{ROOT}' && .venv/bin/python scripts/run-daily.py --email-only"
 
 
 class DailyRunError(Exception):
@@ -155,7 +158,7 @@ async def _do_scrape(cfg) -> list[dict]:
     )
 
 
-def _notify_failure(reason: str, log: logging.Logger) -> None:
+def _notify_failure(reason: str, rerun_command: str, log: logging.Logger) -> None:
     """寄出失敗通知。失敗原因常是網路，所以先等 Gmail 連得上再寄。"""
     if not wait_for_host(*SMTP_HOST):
         log.error("無法寄出失敗通知：連不上 %s", SMTP_HOST[0])
@@ -164,7 +167,7 @@ def _notify_failure(reason: str, log: logging.Logger) -> None:
     body = (
         f"{today} 的職缺日報沒有產出或寄出。\n\n"
         f"原因：{reason}\n\n"
-        "補跑指令：launchctl kickstart gui/$(id -u)/com.job-ops.daily\n"
+        f"補跑指令：{rerun_command}\n"
         f"紀錄：{LOG_DIR / 'daily.out.log'}\n"
     )
     env = load_email_env(ENV_PATH)
@@ -193,14 +196,17 @@ def main() -> int:
     _setup_logging()
     log = logging.getLogger("run-daily")
 
+    args.scan_saved = False
     try:
         _run(args, log)
         return 0
     except Exception as e:
         log.exception("日報失敗")
-        # 帶旗標的是人在終端機前手動執行，錯誤已直接看得到
+        # 這三個模式是人在終端機前手動執行，錯誤已直接看得到
         if not (args.dry_run or args.no_email or args.email_only):
-            _notify_failure(f"{type(e).__name__}: {e}", log)
+            # history 寫入後若重爬，當天的新職缺會被歸到「仍在架」而從日報消失，只能用快取重寄
+            rerun_command = RESEND_COMMAND if args.scan_saved else RERUN_COMMAND
+            _notify_failure(f"{type(e).__name__}: {e}", rerun_command, log)
         return e.code if isinstance(e, DailyRunError) else 1
 
 
@@ -208,12 +214,15 @@ def _run(args: argparse.Namespace, log: logging.Logger) -> None:
     if not CONFIG_PATH.exists():
         raise DailyRunError(f"找不到設定檔 {CONFIG_PATH}（請從 config/search.yml.example 複製）")
 
+    skip_scrape = args.dry_run or args.email_only
+    if not skip_scrape and not wait_for_host(*SCRAPE_HOST):
+        raise DailyRunError(f"等不到網路，連不上 {SCRAPE_HOST[0]}")
+
     cfg = load_search_config(CONFIG_PATH)
+    # 等待可能跨過午夜，連上之後才取日期
     today = date.today().isoformat()
     if cfg.from_date:
         log.info("from_date 設定為 %s — 只保留此日期之後上架/更新的職缺", cfg.from_date)
-
-    skip_scrape = args.dry_run or args.email_only
 
     if skip_scrape:
         today_jobs, scan = _load_cached_scan()
@@ -222,8 +231,6 @@ def _run(args: argparse.Namespace, log: logging.Logger) -> None:
                  "email-only" if args.email_only else "dry-run",
                  len(today_jobs), len(scan.new_items))
     else:
-        if not wait_for_host(*SCRAPE_HOST):
-            raise DailyRunError(f"等不到網路，連不上 {SCRAPE_HOST[0]}")
         log.info("=== Phase 1: 爬 104 ===")
         log.info("keywords=%s jobcats=%s areas=%s max_pages=%d jobcat_recency_days=%s",
                  cfg.keywords, cfg.jobcats, cfg.areas, cfg.max_pages_per_keyword,
@@ -274,6 +281,7 @@ def _run(args: argparse.Namespace, log: logging.Logger) -> None:
         new_history = merge_into_history(today_jobs, history, scan, today=today)
         save_history(HISTORY_PATH, new_history)
         _cache_last_scan(today_jobs, scan)
+        args.scan_saved = True
 
     # 確保 scan 各 list 都帶 ai_intent（cached 模式的 dict 與 today_jobs 是分開反序列化的）
     annotate_ai_intent(
