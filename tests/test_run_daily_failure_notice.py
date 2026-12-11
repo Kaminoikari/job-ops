@@ -112,6 +112,7 @@ def test_missing_config_notifies(daily, monkeypatch, tmp_path):
     monkeypatch.setattr(daily, "CONFIG_PATH", tmp_path / "nope.yml")
     assert daily.main() == 1
     assert "nope.yml" in daily.sent[0]["text"]
+    assert "search.yml.example" in daily.sent[0]["text"], "要告訴使用者怎麼補設定檔"
 
 
 @pytest.mark.parametrize("flag", ["--dry-run", "--no-email", "--email-only"])
